@@ -1,5 +1,30 @@
+// userEventMigration.js — codemod for the @testing-library/user-event v13 -> v14
+// migration (waitFor unwrapping, paste-without-target, modifier-key clicks,
+// shift+tab, and sync-to-async fn fixups). See README.md for details.
+//
 // setup: npm i -g ts-morph
-// usage: cd <app> && node ../tools/fixerUpper.mjs [--dry] [file...]
+//
+// usage:
+//   cd <app> && node ../tools/userEventMigration.js [--dry]
+//     Default mode, no file arguments. Sources its file list from
+//     `git status` (staged + unstaged + untracked) scoped to the CURRENT
+//     DIRECTORY, then keeps only the ones that look like test files per
+//     TEST_FILE_PATTERNS below. This is the normal way to run it: make your
+//     changes, then sweep whatever you touched. cd into the app/package
+//     first — files changed elsewhere in the repo won't be picked up.
+//
+//   node ../tools/userEventMigration.js [--dry] file1.test.tsx file2.tsx ...
+//     Explicit-file mode. Bypasses BOTH the git-status lookup and the
+//     TEST_FILE_PATTERNS filter — every path you pass is processed
+//     regardless of name. Use this for files that don't match any of the
+//     known test-file naming conventions.
+//
+//   --dry
+//     Preview matches/edits without writing any files.
+//
+// If the default mode reports 0 files despite `git status`/`git diff`
+// showing changes, your test files likely don't match TEST_FILE_PATTERNS —
+// pass them explicitly instead of fighting the filter.
 
 import { execFileSync, execSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -46,6 +71,20 @@ try {
   process.exit(1);
 }
 
+// Naming conventions accepted as "this is a test file" in default (git-sweep)
+// mode. A file only needs to match one. Keep this list in sync with however
+// your app(s) actually name test files — a naming convention not listed here
+// silently drops the file from the default sweep (pass it explicitly instead).
+const TEST_FILE_PATTERNS = [
+  /\.(test|spec)\.tsx?$/,
+  /\.(test|spec)\.jsx?$/,
+  /(\.|_|-)?(TestJest)s?\b.*\.tsx?$/i,
+];
+
+function isTestFile(f) {
+  return TEST_FILE_PATTERNS.some((re) => re.test(f));
+}
+
 function changedFiles() {
   const parts = git("status", "--porcelain=v1", "-z", "--", ".").split("\0");
   const out = [];
@@ -56,19 +95,29 @@ function changedFiles() {
     if (entry[0] === "D" || entry[1] === "D") continue;
     out.push(path.resolve(repoRoot, entry.slice(3))); // porcelain paths are repo-root relative
   }
-  return out.filter((f) => /\.(test|spec)\.tsx?$/.test(f) && existsSync(f));
+  return out.filter((f) => existsSync(f));
 }
 
 const argFiles = process.argv
   .slice(2)
   .filter((a) => !a.startsWith("--"))
   .map((f) => path.resolve(cwd, f));
-const files = argFiles.length ? argFiles : changedFiles();
+
+const allChanged = argFiles.length ? [] : changedFiles();
+const files = argFiles.length ? argFiles : allChanged.filter(isTestFile);
 
 if (!files.length) {
-  console.log(
-    `no changed test files under ${path.relative(repoRoot, cwd) || "."}`,
-  );
+  if (allChanged.length) {
+    console.log(
+      `${allChanged.length} changed file(s) under ${path.relative(repoRoot, cwd) || "."}, ` +
+        `but none matched a known test-file naming pattern (see TEST_FILE_PATTERNS).`,
+    );
+    console.log("pass file paths explicitly to run on them anyway.");
+  } else {
+    console.log(
+      `no changed files under ${path.relative(repoRoot, cwd) || "."}`,
+    );
+  }
   process.exit(0);
 }
 
